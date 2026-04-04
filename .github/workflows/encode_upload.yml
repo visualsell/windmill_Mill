@@ -1,0 +1,61 @@
+name: Encode YouTube Short
+on:
+  repository_dispatch:
+    types: [encode-video]
+
+jobs:
+  encode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get install -y ffmpeg
+          pip install awscli google-api-python-client \
+                      google-auth-httplib2 google-auth-oauthlib -q
+
+      - name: Download assets from R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY:  ${{ secrets.R2_ACCESS_KEY }}
+          R2_SECRET_KEY:  ${{ secrets.R2_SECRET_KEY }}
+          R2_BUCKET:      ${{ secrets.R2_BUCKET }}
+        run: |
+          aws configure set aws_access_key_id $R2_ACCESS_KEY
+          aws configure set aws_secret_access_key $R2_SECRET_KEY
+          EP="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3 cp s3://${R2_BUCKET}/audio/latest.mp3 ./audio.mp3 --endpoint-url $EP
+          aws s3 cp s3://${R2_BUCKET}/clips/default.mp4 ./bg.mp4   --endpoint-url $EP
+          echo "Assets downloaded."
+
+      - name: Encode Short (1080x1920, 59 seconds)
+        run: |
+          ffmpeg -y \
+            -stream_loop -1 -i bg.mp4 \
+            -i audio.mp3 \
+            -vf "scale=1080:1920:force_original_aspect_ratio=increase,\
+                 crop=1080:1920,\
+                 drawtext=text='${{ github.event.client_payload.title }}':fontsize=40:\
+                 fontcolor=white:x=(w-text_w)/2:y=80:shadowcolor=black:shadowx=2:shadowy=2" \
+            -c:v libx264 -preset fast -crf 23 \
+            -c:a aac -b:a 128k \
+            -t 59 \
+            -movflags +faststart \
+            output.mp4
+          echo "Encoding complete. File size: $(du -sh output.mp4 | cut -f1)"
+
+      - name: Upload to YouTube
+        env:
+          YT_CLIENT_SECRETS_JSON: ${{ secrets.YT_CLIENT_SECRETS_JSON }}
+          YT_TOKEN_JSON:          ${{ secrets.YT_TOKEN_JSON }}
+        run: |
+          echo "$YT_CLIENT_SECRETS_JSON" > client_secrets.json
+          echo "$YT_TOKEN_JSON"          > token.json
+          python upload_yt.py \
+            --file output.mp4 \
+            --title "${{ github.event.client_payload.title }}" \
+            --description "${{ github.event.client_payload.description }}" \
+            --tags "${{ github.event.client_payload.tags }}"
